@@ -10,7 +10,7 @@ permissions:
   id-token: write
 
 jobs:
-  test-and-publish:
+  test-windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -18,11 +18,21 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install package and dev dependencies
-        run: pip install ".[dev]" build twine
+        run: pip install ".[dev]"
       - name: Run unit tests
         run: pytest tests --ignore=tests/test_live_agentic_e2e.py -q
+
+  build-and-publish:
+    needs: test-windows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
       - name: Build and verify distributions
         run: |
+          pip install build twine
           python -m build
           twine check dist/*
       - name: Publish to PyPI via Trusted Publishing
