@@ -1,0 +1,30 @@
+name: Publish Padrio Host to PyPI
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  test-and-publish:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install package and dev dependencies
+        run: pip install ".[dev]" build twine
+      - name: Run unit tests
+        run: pytest tests --ignore=tests/test_live_agentic_e2e.py -q
+      - name: Build and verify distributions
+        run: |
+          python -m build
+          twine check dist/*
+      - name: Publish to PyPI via Trusted Publishing
+        if: github.event_name == 'release'
+        uses: pypa/gh-action-pypi-publish@release/v1

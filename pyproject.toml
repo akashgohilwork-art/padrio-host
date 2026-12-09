@@ -1,0 +1,58 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "padrio"
+version = "2.2.0"
+description = "Padrio Host CLI & MCP Server: physical Bluetooth Classic HID hands for AI agents over ADB"
+readme = "README.md"
+license = "Apache-2.0"
+authors = [{ name = "Akash Gohil" }]
+requires-python = ">=3.10"
+keywords = ["mcp", "bluetooth", "hid", "automation", "ai-agent", "padrio"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+dependencies = [
+    "pydantic>=2.10.0",
+    "click>=8.1.0",
+    "mcp>=2.0.0,<3.0.0",
+    "mss>=10.0.0",
+    "pillow>=10.0.0",
+    "numpy>=1.26.0",
+    "pywin32>=306; sys_platform == 'win32'",
+]
+
+[project.optional-dependencies]
+vision = [
+    "opencv-python>=4.9.0",
+]
+dev = [
+    "pytest>=8.0.0",
+    "opencv-python>=4.9.0",
+]
+
+[project.urls]
+Homepage = "https://akashgohilwork-art.github.io/padrio-docs/ai-setup.html"
+Documentation = "https://akashgohilwork-art.github.io/padrio-docs/"
+Repository = "https://github.com/akashgohilwork-art/padrio-host"
+
+[project.scripts]
+padrio = "padrio.cli:cli"
+padrio-mcp = "padrio.mcp_server:main"
+
+[tool.setuptools.packages.find]
+include = ["padrio*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
