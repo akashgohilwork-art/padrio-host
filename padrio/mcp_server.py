@@ -7,7 +7,8 @@ import os
 import json
 import time
 import logging
-from typing import List, Dict, Any, Optional, Union
+from typing import Annotated, List, Dict, Any, Optional, Union
+from pydantic import Field
 from mcp.server.mcpserver import MCPServer
 from padrio.adb import AdbManager
 from padrio.client import PadrioClient
@@ -112,9 +113,11 @@ def _format_receipt(resp, extra_note: Optional[str] = None) -> Dict[str, Any]:
 @mcp_server.tool()
 def padrio_status() -> Dict[str, Any]:
     """
-    Returns the live operational status of the Padrio ecosystem
-    (Bluetooth connection state, Workspace Mode / mcp_enabled, paired host, command queue, server port, and desktop session).
-    Call this before initiating an automation task to verify link and AI Operator readiness.
+    Check live Bluetooth HID link health, Workspace Mode (`mcp_enabled`), paired host, and desktop session state.
+
+    Use when: Starting an automation session or diagnosing `AI_OPERATOR_REQUIRED` / dropped link errors.
+    Do not use when: Capturing screenshots or enumerating cameras (use `padrio_get_vision_status`).
+    Returns: Receipt dict with `status`, `details` (`mcp_enabled`, `workspace_mode`, `supports_absolute_digitizer`), `desktop_session`, and `action_required` if locked.
     """
     client = get_client()
     resp = client.status()
@@ -134,16 +137,17 @@ def padrio_status() -> Dict[str, Any]:
 
 
 @mcp_server.tool()
-def padrio_type_text(text: str, inter_key_delay_ms: int = 15, human_like: bool = True) -> Dict[str, Any]:
+def padrio_type_text(
+    text: Annotated[str, Field(description="ASCII text string to type on the host using US QWERTY HID scancodes.")],
+    inter_key_delay_ms: Annotated[int, Field(description="Delay in milliseconds between keystrokes when human_like is False.", ge=0, le=2000)] = 15,
+    human_like: Annotated[bool, Field(description="Use biological log-normal typing cadence; falls back automatically on non-Pro Play builds.")] = True,
+) -> Dict[str, Any]:
     """
-    Types an ASCII text string on the host PC by translating characters to USB HID scancodes
-    with automatic key-down, key-up, and debounce timing.
+    Type an ASCII text string on the focused host control via genuine Bluetooth keyboard HID reports.
 
-    Parameters:
-    - text: The ASCII text string to type.
-    - inter_key_delay_ms: Milliseconds between keystrokes when human_like is False (default: 15).
-    - human_like: If True, applies biological log-normal typing cadence and dwell times (default: True).
-      Falls back automatically to free single-primitive typing on non-Pro Play Store builds.
+    Use when: Entering text into an already focused input field; verify focus first with `padrio_click_at` or `padrio_get_active_window`.
+    Do not use when: Pressing shortcuts (`padrio_hotkey`) or single non-printable keys (`padrio_press_key`).
+    Returns: Execution receipt (`status`: 'completed' | 'uncertain' | 'failed'); re-observe the screen before retrying on 'uncertain'.
     """
     client = get_client()
     if human_like:
@@ -157,14 +161,16 @@ def padrio_type_text(text: str, inter_key_delay_ms: int = 15, human_like: bool =
 
 
 @mcp_server.tool()
-def padrio_press_key(key: str, hold_duration_ms: int = 50) -> Dict[str, Any]:
+def padrio_press_key(
+    key: Annotated[str, Field(description="Key identifier such as ENTER, ESCAPE, TAB, BACKSPACE, DELETE, UP, DOWN, LEFT, RIGHT, HOME, END, PAGE_UP, PAGE_DOWN, SPACE, or F1-F12.")],
+    hold_duration_ms: Annotated[int, Field(description="Milliseconds the key is held down before release.", ge=10, le=5000)] = 50,
+) -> Dict[str, Any]:
     """
-    Presses and releases a single key (e.g. ENTER, ESCAPE, TAB, BACKSPACE, DELETE,
-    UP, DOWN, LEFT, RIGHT, HOME, END, PAGE_UP, PAGE_DOWN, F1-F12, SPACE).
+    Press and release a single keyboard key via Bluetooth HID.
 
-    Parameters:
-    - key: Name of the key to press.
-    - hold_duration_ms: Milliseconds the key is held down (default: 50).
+    Use when: Confirming forms (`ENTER`), dismissing dialogs (`ESCAPE`), tabbing (`TAB`), or navigating (`UP`/`DOWN`/`F1`-`F12`).
+    Do not use when: Typing multi-character strings (`padrio_type_text`) or modifier combos (`padrio_hotkey`).
+    Returns: Execution receipt (`status`, `command_id`, `error`); visually re-observe to confirm the UI reacted.
     """
     client = get_client()
     resp = client.press_key(key=key, hold_duration_ms=hold_duration_ms)
@@ -172,14 +178,16 @@ def padrio_press_key(key: str, hold_duration_ms: int = 50) -> Dict[str, Any]:
 
 
 @mcp_server.tool()
-def padrio_hotkey(modifiers: List[str], key: str) -> Dict[str, Any]:
+def padrio_hotkey(
+    modifiers: Annotated[List[str], Field(description="Ordered modifier keys to hold: CTRL, SHIFT, ALT, WIN, or GUI.")],
+    key: Annotated[str, Field(description="Primary key to strike while modifiers are held (e.g., S, R, C, V, F4, TAB).")],
+) -> Dict[str, Any]:
     """
-    Executes a multi-key shortcut combination in strict order (e.g., Ctrl+Shift+S, Alt+F4, Win+R).
-    Modifiers are depressed, the target key is struck, and modifiers are cleanly released.
+    Execute a serialized multi-key shortcut (modifiers down -> key strike -> key up -> modifiers up) for Windows 11/macOS/Linux compatibility.
 
-    Parameters:
-    - modifiers: List of modifiers ("CTRL", "SHIFT", "ALT", "WIN" / "GUI").
-    - key: The target key (e.g., "S", "F4", "R", "C", "V", "TAB").
+    Use when: Dispatching OS or app shortcuts (e.g. `Win+R`, `Ctrl+S`, `Alt+F4`). Request confirmation first (`padrio_request_approval`) for destructive combos.
+    Do not use when: Pressing a single unmodified key (`padrio_press_key`) or typing text (`padrio_type_text`).
+    Returns: Execution receipt (`status`, `command_id`, `error`); re-observe the active window afterward.
     """
     client = get_client()
     resp = client.hotkey(modifiers=modifiers, key=key)
@@ -187,17 +195,18 @@ def padrio_hotkey(modifiers: List[str], key: str) -> Dict[str, Any]:
 
 
 @mcp_server.tool()
-def padrio_mouse_move(dx: int, dy: int, steps: int = 20, human_like: bool = True) -> Dict[str, Any]:
+def padrio_mouse_move(
+    dx: Annotated[int, Field(description="Relative horizontal displacement in HID units (-127 to 127).", ge=-127, le=127)],
+    dy: Annotated[int, Field(description="Relative vertical displacement in HID units (-127 to 127).", ge=-127, le=127)],
+    steps: Annotated[int, Field(description="Intermediate sub-steps for smooth pointer travel.", ge=1, le=100)] = 20,
+    human_like: Annotated[bool, Field(description="Use biological cubic Bezier trajectory; falls back to linear relative move on non-Pro Play builds.")] = True,
+) -> Dict[str, Any]:
     """
-    Emits relative HID mouse movement reports to reposition the cursor.
-    NOTE: Relative HID units do not equal absolute screen pixels due to Windows pointer acceleration.
-    Move in conservative increments and observe visual hover state.
+    Move the cursor by a relative HID delta (`dx`, `dy`), NOT absolute screen pixels (affected by OS pointer acceleration).
 
-    Parameters:
-    - dx: Relative horizontal displacement (-127 to 127).
-    - dy: Relative vertical displacement (-127 to 127).
-    - steps: Number of intermediate sub-steps for smooth pointer movement (default: 20).
-    - human_like: If True, moves pointer along a biological cubic Bézier curve with tremor (default: True).
+    Use when: Nudging the cursor, hovering, or targeting macOS/Google TV hosts that ignore Absolute Digitizer coordinates.
+    Do not use when: Clicking exact screen coordinates on Windows/Linux (prefer `padrio_click_at` to avoid acceleration drift).
+    Returns: Execution receipt (`status`, `command_id`, `error`); re-observe cursor hover state before clicking.
     """
     client = get_client()
     clamped_dx = max(-127, min(127, dx))
@@ -213,14 +222,17 @@ def padrio_mouse_move(dx: int, dy: int, steps: int = 20, human_like: bool = True
 
 
 @mcp_server.tool()
-def padrio_mouse_click(button: str = "left", click_count: int = 1, human_like: bool = True) -> Dict[str, Any]:
+def padrio_mouse_click(
+    button: Annotated[str, Field(description="Mouse button to click: 'left', 'right', or 'middle'.")] = "left",
+    click_count: Annotated[int, Field(description="Successive clicks to dispatch (1=single, 2=double, 3=triple).", ge=1, le=3)] = 1,
+    human_like: Annotated[bool, Field(description="Apply biological click dwell and inter-click latency; falls back on non-Pro Play builds.")] = True,
+) -> Dict[str, Any]:
     """
-    Performs a mouse click, double click, or triple click at the current cursor location.
+    Click, double-click, or triple-click at the cursor's current location.
 
-    Parameters:
-    - button: 'left', 'right', or 'middle' (default: 'left').
-    - click_count: Number of successive clicks (1 for single, 2 for double).
-    - human_like: If True, applies biological click dwell and inter-click latency (default: True).
+    Use when: The pointer is already positioned over the target control (e.g. after `padrio_mouse_move`).
+    Do not use when: You know the target's screen coordinates (prefer single-shot `padrio_click_at`).
+    Returns: Execution receipt (`status`, `command_id`, `error`); re-observe the screen to confirm the UI transition.
     """
     client = get_client()
     if human_like:
@@ -234,13 +246,16 @@ def padrio_mouse_click(button: str = "left", click_count: int = 1, human_like: b
 
 
 @mcp_server.tool()
-def padrio_mouse_scroll(amount: int, horizontal: bool = False) -> Dict[str, Any]:
+def padrio_mouse_scroll(
+    amount: Annotated[int, Field(description="Scroll wheel notches (positive=up/left, negative=down/right).", ge=-50, le=50)],
+    horizontal: Annotated[bool, Field(description="True for horizontal pan; False for vertical scroll.")] = False,
+) -> Dict[str, Any]:
     """
-    Emits mouse wheel scroll reports.
+    Emit vertical or horizontal Bluetooth HID mouse wheel scroll notches.
 
-    Parameters:
-    - amount: Number of scroll notches (positive = scroll up, negative = scroll down).
-    - horizontal: True for horizontal pan, False for vertical scroll (default: False).
+    Use when: Scrolling a focused window, list, or web page; ensure the target window is focused or hovered first.
+    Do not use when: Moving the cursor (`padrio_mouse_move`) or paging cleanly by screen (`padrio_press_key` with `PAGE_DOWN`).
+    Returns: Execution receipt (`status`, `command_id`, `error`); re-capture screen to inspect newly revealed content.
     """
     client = get_client()
     resp = client.mouse_scroll(amount=amount, horizontal=horizontal)
@@ -248,14 +263,15 @@ def padrio_mouse_scroll(amount: int, horizontal: bool = False) -> Dict[str, Any]
 
 
 @mcp_server.tool()
-def padrio_media_control(usage: str) -> Dict[str, Any]:
+def padrio_media_control(
+    usage: Annotated[str, Field(description="Consumer usage name (PLAY_PAUSE, NEXT_TRACK, PREV_TRACK, STOP, MUTE, VOL_UP, VOL_DOWN, BRIGHTNESS_UP, BRIGHTNESS_DOWN, AC_HOME, AC_BACK) or hex usage ID.")],
+) -> Dict[str, Any]:
     """
-    Dispatches a Bluetooth HID Consumer Control key (Report ID 4, Usage Page 0x0C).
-    Requires hid_descriptor_version >= 2 (if the host paired under v2.0, Forget & Re-pair once).
+    Dispatch a Bluetooth HID Consumer Control key (Report ID 4, Usage Page 0x0C; requires `hid_descriptor_version >= 2`).
 
-    Parameters:
-    - usage: PLAY_PAUSE, NEXT_TRACK, PREV_TRACK, STOP, MUTE, VOL_UP, VOL_DOWN,
-             BRIGHTNESS_UP, BRIGHTNESS_DOWN, AC_HOME, AC_BACK (or hex ID).
+    Use when: Controlling host media playback, system volume, display brightness, or Android/TV Home/Back.
+    Do not use when: Sending standard keyboard keys (`padrio_press_key`) or shortcuts (`padrio_hotkey`).
+    Returns: Execution receipt (`status`, `command_id`, `error`). If unsupported, user must Forget & Re-pair under v2+ HID descriptor.
     """
     client = get_client()
     resp = client.consumer_press(usage=usage)
@@ -263,13 +279,16 @@ def padrio_media_control(usage: str) -> Dict[str, Any]:
 
 
 @mcp_server.tool()
-def padrio_execute_sequence(sequence: List[Dict[str, Any]], abort_on_error: bool = True) -> Dict[str, Any]:
+def padrio_execute_sequence(
+    sequence: Annotated[List[Dict[str, Any]], Field(description="Ordered action dicts (e.g. [{'action': 'keyboard.type', 'parameters': {'text': 'hi'}}]).")],
+    abort_on_error: Annotated[bool, Field(description="Halt remaining steps immediately if any sub-action fails.")] = True,
+) -> Dict[str, Any]:
     """
-    Dispatches an atomic sequence of keyboard and mouse operations in strict serialized order.
+    Execute an atomic, serialized batch of keyboard and mouse HID operations in strict order.
 
-    Parameters:
-    - sequence: Ordered list of action dictionaries (e.g. [{"action": "keyboard.type", "parameters": {"text": "foo"}}]).
-    - abort_on_error: If True, halts execution immediately upon any sub-action error.
+    Use when: Running known deterministic multi-step input sequences without round-trip latency between steps.
+    Do not use when: Each step depends on visual verification of the previous step (use individual tools + `padrio_capture_screen`).
+    Returns: Execution receipt (`status`, `command_id`, `error`); call `padrio_release_all` and re-observe if aborted or 'uncertain'.
     """
     client = get_client()
     resp = client.execute_sequence(sequence=sequence, abort_on_error=abort_on_error)
@@ -279,10 +298,11 @@ def padrio_execute_sequence(sequence: List[Dict[str, Any]], abort_on_error: bool
 @mcp_server.tool()
 def padrio_release_all() -> Dict[str, Any]:
     """
-    Emergency clearing of all depressed keys, modifiers, and mouse buttons.
-    Dispatches null reports (0x00) to both keyboard and mouse HID endpoints.
-    Call this whenever recovering from an exception, when an unexpected popup appears,
-    or at the conclusion of an automation workflow.
+    Send null HID reports (`0x00`) to release all held keys, modifiers, and mouse buttons without flushing queued jobs.
+
+    Use when: Recovering from an error, unexpected popup, or at the end of a multi-step workflow.
+    Do not use when: You need to abort queued/in-flight commands immediately (use `padrio_emergency_stop`).
+    Returns: Execution receipt (`status`, `command_id`, `error`).
     """
     client = get_client()
     resp = client.release_all()
@@ -292,8 +312,11 @@ def padrio_release_all() -> Dict[str, Any]:
 @mcp_server.tool()
 def padrio_emergency_stop() -> Dict[str, Any]:
     """
-    Immediately aborts all queued and executing actions, flushes the Android daemon command queue,
-    and forces all HID outputs to null state.
+    Abort all queued and running commands, flush the Android daemon queue, and reset all HID endpoints to null (`0x00`).
+
+    Use when: Halting runaway automation, an unexpected security prompt, or an urgent user stop request.
+    Do not use when: Only clearing a stuck modifier between normal steps (`padrio_release_all`).
+    Returns: Execution receipt (`status`, `command_id`, `error`).
     """
     client = get_client()
     try:
@@ -308,8 +331,11 @@ def padrio_emergency_stop() -> Dict[str, Any]:
 @mcp_server.tool()
 def padrio_get_active_window() -> Dict[str, Any]:
     """
-    Returns the metadata, title, PID, and screen bounding box of the active foreground window.
-    Use this to observe window state and verify window focus during automation tasks.
+    Inspect the title, PID, HWND, and screen bounding box of the current foreground host window.
+
+    Use when: Confirming which app has keyboard/mouse focus before typing or dispatching shortcuts.
+    Do not use when: Listing all open windows (`padrio_get_desktop_windows`) or reading UI pixels (`padrio_capture_screen`).
+    Returns: Metadata dict (`title`, `pid`, `hwnd`, `bounds`).
     """
     from padrio.agent import AutonomousAgent
     agent = AutonomousAgent(client=get_client())
@@ -317,12 +343,15 @@ def padrio_get_active_window() -> Dict[str, Any]:
 
 
 @mcp_server.tool()
-def padrio_focus_window(title_substring: str) -> Dict[str, Any]:
+def padrio_focus_window(
+    title_substring: Annotated[str, Field(description="Case-insensitive substring of the target window title (e.g. 'Chrome', 'Notepad', 'Excel').")],
+) -> Dict[str, Any]:
     """
-    Finds and brings to the foreground a target window matching title_substring.
+    Find a visible top-level window matching `title_substring` and bring it to the foreground.
 
-    Parameters:
-    - title_substring: Part of the window title (e.g. "Notepad", "Chrome", "Edge", "Excel").
+    Use when: Switching focus to a known open application before sending text or hotkeys.
+    Do not use when: Launching a closed app (use `padrio_hotkey` with `WIN+R`) or if Windows foreground lock blocks OS focus (click taskbar instead).
+    Returns: Dict with `success`, `target`, `active_window`, and diagnostic `message`.
     """
     from padrio.agent import AutonomousAgent
     agent = AutonomousAgent(client=get_client())
@@ -346,9 +375,11 @@ def padrio_focus_window(title_substring: str) -> Dict[str, Any]:
 @mcp_server.tool()
 def padrio_scrape_selection() -> Dict[str, Any]:
     """
-    Extracts currently selected text or data from the active application by dispatching
-    a genuine hardware Ctrl+C keystroke and reading the Windows clipboard.
-    Includes automated safety checks that pause execution if a CAPTCHA or security gate appears.
+    Copy the user's current selection via hardware `Ctrl+C` and read the Windows clipboard, pausing on security/CAPTCHA gates.
+
+    Use when: Extracting already-highlighted text from an active desktop app or browser without modifying selection.
+    Do not use when: Nothing is selected yet and you want the entire document/page (`padrio_scrape_all_text`).
+    Returns: Dict with `status` ('completed' | 'paused_for_human'), `content`, and `characters_extracted` (or `error`).
     """
     from padrio.scraper import PadrioScraper, SecurityChallengeEncountered
     scraper = PadrioScraper(client=get_client())
@@ -375,9 +406,11 @@ def padrio_scrape_selection() -> Dict[str, Any]:
 @mcp_server.tool()
 def padrio_scrape_all_text() -> Dict[str, Any]:
     """
-    Selects all content in the active window (Ctrl+A), copies it via hardware Ctrl+C,
-    and extracts text directly into the agent context without triggering DOM anti-scraping traps.
-    Includes automated safety checks that pause execution if a CAPTCHA appears.
+    Select all text in the active window (`Ctrl+A`), copy via hardware `Ctrl+C`, and return clipboard text while checking for CAPTCHAs.
+
+    Use when: Capturing full readable text from a focused document or page; ensure a non-destructive focus target first.
+    Do not use when: Only a specific highlighted snippet is needed (`padrio_scrape_selection`) or visual layout matters (`padrio_capture_screen`).
+    Returns: Dict with `status` ('completed' | 'paused_for_human'), `content`, and `characters_extracted` (or `error`).
     """
     from padrio.scraper import PadrioScraper, SecurityChallengeEncountered
     scraper = PadrioScraper(client=get_client())
@@ -408,25 +441,19 @@ def padrio_scrape_all_text() -> Dict[str, Any]:
 
 @mcp_server.tool()
 def padrio_capture_screen(
-    output_path: Optional[str] = None,
-    mode: Optional[str] = None,
-    window_title: Optional[str] = None,
-    roi: Optional[List[int]] = None,
-    max_width: Optional[int] = None,
-    quality: int = 85,
+    output_path: Annotated[Optional[str], Field(description="Optional file path where the captured JPEG/PNG image is saved.")] = None,
+    mode: Annotated[Optional[str], Field(description="Desktop capture scope: 'full', 'primary', 'window', or 'roi'.")] = None,
+    window_title: Annotated[Optional[str], Field(description="Window title substring when mode is 'window'.")] = None,
+    roi: Annotated[Optional[List[int]], Field(description="Bounding box [x, y, width, height] in pixels when mode is 'roi'.")] = None,
+    max_width: Annotated[Optional[int], Field(description="Optional max width in pixels to downscale output and save vision tokens.", ge=100)] = None,
+    quality: Annotated[int, Field(description="Saved JPEG quality from 1 to 100.", ge=1, le=100)] = 85,
 ) -> Dict[str, Any]:
     """
-    Captures the target computer screen using the active vision source
-    (Desktop, Phone Camera with perspective warp, Hardware Capture Card, or USB Webcam).
-    Supports full desktop, primary monitor, specific window, or rectangular ROI targeting.
+    Capture the current monitor frame from the active vision source (Desktop, Phone Camera, Capture Card, or Webcam).
 
-    Parameters:
-    - output_path: Optional file path to save the screenshot.
-    - mode: Optional capture mode ('full', 'primary', 'window', 'roi') for desktop source.
-    - window_title: Target window title or substring when mode is 'window'.
-    - roi: [x, y, width, height] bounding coordinates when mode is 'roi'.
-    - max_width: Optional maximum saved image width in pixels to trim vision token usage.
-    - quality: Saved JPEG quality (1-100, default: 85).
+    Use when: Observing full desktop state, a specific ROI, or optical camera feeds in the OAV loop.
+    Do not use when: Isolating a single known desktop window (`padrio_capture_desktop_window` saves tokens and avoids clutter).
+    Returns: Dict with `status`, `screenshot_path`, `width`, `height`, `source`, `metadata`, and `timestamp`.
     """
     from padrio.vision import get_vision_manager
     vm = get_vision_manager()
@@ -462,8 +489,11 @@ def padrio_capture_screen(
 @mcp_server.tool()
 def padrio_get_desktop_windows() -> Dict[str, Any]:
     """
-    Lists all visible top-level desktop application windows (titles, HWNDs, positions, sizes).
-    Use this to identify which window to target for window-specific observation.
+    List all visible top-level host windows with their titles, HWNDs, positions, and sizes.
+
+    Use when: Discovering window titles or HWNDs before calling `padrio_capture_desktop_window` or `padrio_focus_window`.
+    Do not use when: Inspecting only the currently focused window (`padrio_get_active_window`).
+    Returns: Dict with `status`, `window_count`, and `windows` list.
     """
     from padrio.vision import list_desktop_windows
     windows = list_desktop_windows()
@@ -476,19 +506,17 @@ def padrio_get_desktop_windows() -> Dict[str, Any]:
 
 @mcp_server.tool()
 def padrio_capture_desktop_window(
-    window_title_or_hwnd: Union[str, int],
-    output_path: Optional[str] = None,
-    max_width: Optional[int] = None,
-    quality: int = 85,
+    window_title_or_hwnd: Annotated[Union[str, int], Field(description="Window title substring (e.g. 'Chrome') or integer HWND from padrio_get_desktop_windows.")],
+    output_path: Annotated[Optional[str], Field(description="Optional file path where the captured window image is saved.")] = None,
+    max_width: Annotated[Optional[int], Field(description="Optional max width in pixels to trim vision token usage.", ge=100)] = None,
+    quality: Annotated[int, Field(description="Saved JPEG quality from 1 to 100.", ge=1, le=100)] = 85,
 ) -> Dict[str, Any]:
     """
-    Captures only the specified application window, saving token bandwidth and isolating visual clutter.
+    Capture only a single desktop application window, isolating UI clutter and reducing vision tokens.
 
-    Parameters:
-    - window_title_or_hwnd: Substring of the window title (e.g. 'Chrome', 'WhatsApp') or integer HWND.
-    - output_path: Optional file path to save the captured image.
-    - max_width: Optional maximum saved image width in pixels to trim vision token usage.
-    - quality: Saved JPEG quality (1-100, default: 85).
+    Use when: Working inside a specific window; pass `metadata.bounds` to `padrio_click_at(window_bounds=...)` for exact window-relative clicks.
+    Do not use when: Observing full-screen modals, OS system trays, or optical camera feeds (`padrio_capture_screen`).
+    Returns: Dict with `status`, `screenshot_path`, `width`, `height`, `metadata` (`bounds`), and `timestamp`.
     """
     from padrio.vision import get_vision_manager
     vm = get_vision_manager()
@@ -513,10 +541,11 @@ def padrio_capture_desktop_window(
 @mcp_server.tool()
 def padrio_get_vision_status() -> Dict[str, Any]:
     """
-    Returns diagnostic telemetry across all vision sources:
-    - Phone Camera: stream connectivity, desk angle calibration, corner coordinates.
-    - Hardware Capture Card: device index, resolution, connection status.
-    - Desktop: local fallback status.
+    Return diagnostic telemetry for all vision sources (phone camera calibration, capture card index/resolution, desktop session).
+
+    Use when: Checking which vision source is active or verifying optical camera calibration before capturing frames.
+    Do not use when: Scanning for newly plugged USB devices (`padrio_list_vision_devices`) or checking Bluetooth HID (`padrio_status`).
+    Returns: Status dict detailing configured sources, active selection, and calibration state.
     """
     from padrio.vision import get_vision_manager
     vm = get_vision_manager()
@@ -524,13 +553,15 @@ def padrio_get_vision_status() -> Dict[str, Any]:
 
 
 @mcp_server.tool()
-def padrio_list_vision_devices(max_devices: int = 4) -> Dict[str, Any]:
+def padrio_list_vision_devices(
+    max_devices: Annotated[int, Field(description="Maximum USB UVC device indices (0..max_devices-1) to probe.", ge=1, le=16)] = 4,
+) -> Dict[str, Any]:
     """
-    Scans and lists connected UVC video devices (USB webcams, HDMI capture cards).
-    Useful for discovering device indices when multiple cameras or capture cards are plugged into the host.
+    Probe and enumerate connected USB UVC webcams and HDMI capture cards on the host.
 
-    Parameters:
-    - max_devices: Maximum number of device indices to probe (default: 4).
+    Use when: Discovering available camera indices before configuring `padrio_set_vision_source` or `padrio_calibrate_camera`.
+    Do not use when: Checking current active vision telemetry (`padrio_get_vision_status`).
+    Returns: Dict with `status`, `device_count`, and `devices` metadata list.
     """
     from padrio.vision import list_uvc_devices
     devices = list_uvc_devices(max_devices=max_devices)
@@ -542,18 +573,15 @@ def padrio_list_vision_devices(max_devices: int = 4) -> Dict[str, Any]:
 
 
 @mcp_server.tool()
-def padrio_set_vision_source(source_name: str) -> Dict[str, Any]:
+def padrio_set_vision_source(
+    source_name: Annotated[str, Field(description="Target vision source: 'phone_camera', 'capture_card', 'webcam', 'desktop', or 'auto'.")],
+) -> Dict[str, Any]:
     """
-    Selects the active vision source.
-    Allowed options:
-    - 'phone_camera': Spare mobile camera pointed at the monitor (zero hardware cost).
-    - 'capture_card': Hardware HDMI-to-USB capture dongle (pixel-perfect digital frames).
-    - 'webcam': External USB webcam, clip-on monitor camera, or tripod camera.
-    - 'desktop': Local OS screen grab fallback for development.
-    - 'auto': Automatically picks capture card -> phone camera -> desktop.
+    Switch the active vision capture source used by `padrio_capture_screen`.
 
-    Parameters:
-    - source_name: Name of the vision source.
+    Use when: Choosing between `desktop` (local OS grab), `capture_card` (HDMI), `webcam` (USB UVC), `phone_camera`, or `auto`.
+    Do not use when: Calibrating an optical camera's monitor corners (`padrio_calibrate_camera`).
+    Returns: Dict with `success`, `source`, and confirmation `message`.
     """
     from padrio.vision import get_vision_manager
     vm = get_vision_manager()
@@ -567,18 +595,16 @@ def padrio_set_vision_source(source_name: str) -> Dict[str, Any]:
 
 @mcp_server.tool()
 def padrio_calibrate_camera(
-    corners: Optional[List[List[float]]] = None,
-    auto: bool = True,
-    source_name: Optional[str] = None
+    corners: Annotated[Optional[List[List[float]]], Field(description="Optional 4 corner points [[x1,y1],[x2,y2],[x3,y3],[x4,y4]] in TL, TR, BR, BL order.")] = None,
+    auto: Annotated[bool, Field(description="Automatically detect monitor borders via computer vision when corners is omitted.")] = True,
+    source_name: Annotated[Optional[str], Field(description="Optical source to calibrate: 'webcam', 'capture_card', or 'phone_camera'.")] = None,
 ) -> Dict[str, Any]:
     """
-    Calibrates the 4 corners of the computer monitor in an external webcam or optical camera's field of view.
-    Straightens the angled view into a flat, rectangular desktop view matching native resolution.
+    Perspective-calibrate the 4 monitor corners for an optical camera (`webcam`, `capture_card`, or `phone_camera`).
 
-    Parameters:
-    - corners: Explicit list of 4 points [[x1, y1], [x2, y2], [x3, y3], [x4, y4]] in [TL, TR, BR, BL] order.
-    - auto: If True and corners is None, automatically detects monitor borders via computer vision.
-    - source_name: Target source ('webcam', 'capture_card', or 'phone_camera'). Defaults to active optical source or 'webcam'.
+    Use when: Setting up or re-aligning an angled external/phone camera before reading screen coordinates.
+    Do not use when: Using the `desktop` software capture source (no optical warp needed).
+    Returns: Dict with `success`, `source`, `is_calibrated`, `corners`, and `message`.
     """
     from padrio.vision import get_vision_manager
     vm = get_vision_manager()
@@ -599,25 +625,19 @@ def padrio_calibrate_camera(
 
 @mcp_server.tool()
 def padrio_click_at(
-    x: float,
-    y: float,
-    button: str = "left",
-    click_count: int = 1,
-    normalized: bool = True,
-    window_bounds: Optional[List[int]] = None
+    x: Annotated[float, Field(description="Target X coordinate: 0.0-1.0 fraction when normalized=True, or pixel X otherwise.")],
+    y: Annotated[float, Field(description="Target Y coordinate: 0.0-1.0 fraction when normalized=True, or pixel Y otherwise.")],
+    button: Annotated[str, Field(description="Mouse button to click: 'left', 'right', or 'middle'.")] = "left",
+    click_count: Annotated[int, Field(description="Number of clicks (1=single, 2=double).", ge=1, le=3)] = 1,
+    normalized: Annotated[bool, Field(description="True if x and y are normalized 0.0-1.0 desktop fractions; False for pixel coordinates.")] = True,
+    window_bounds: Annotated[Optional[List[int]], Field(description="Optional [left, top, width, height] from padrio_capture_desktop_window when normalized=False.")] = None,
 ) -> Dict[str, Any]:
     """
-    Clicks at a specific coordinate (X, Y) on the target screen using absolute hardware positioning (Report ID 3).
-    Supported on Windows and Linux X11; macOS and Google TV ignore Report ID 3 digitizer clicks
-    (inspect padrio_status() details.supports_absolute_digitizer first when targeting mixed OS hosts).
+    Click exact screen coordinates via Absolute Digitizer HID (Report ID 3), with automatic closed-loop Report ID 2 fallback on Windows.
 
-    Parameters:
-    - x: Horizontal coordinate (0.0 to 1.0 if normalized=True; otherwise pixel X).
-    - y: Vertical coordinate (0.0 to 1.0 if normalized=True; otherwise pixel Y).
-    - button: 'left', 'right', or 'middle' (default: 'left').
-    - click_count: 1 for single click, 2 for double click.
-    - normalized: If True, coordinates are fractions between 0.0 and 1.0 (default: True).
-    - window_bounds: Optional [left, top, width, height] from window capture to auto-translate window-relative pixel coordinates.
+    Use when: Clicking any UI element located in a screenshot (`padrio_capture_screen` or `padrio_capture_desktop_window`).
+    Do not use when: Clicking directly on macOS/Google TV without relative fallback (`padrio_mouse_move` + `padrio_mouse_click` is safer there).
+    Returns: Execution receipt with `pointer_vector`, `target_coordinate`, `abs_hid_report`, and `status`; re-observe screen after clicking.
     """
     client = get_client()
 
@@ -705,15 +725,17 @@ def padrio_click_at(
 
 @mcp_server.tool()
 def padrio_request_approval(
-    summary: str,
-    action_preview: str = "",
-    tier: str = "level_3",
-    timeout_sec: int = 45,
+    summary: Annotated[str, Field(description="Plain-English summary of the action displayed on the phone and Wear OS confirmation prompt.")],
+    action_preview: Annotated[str, Field(description="Optional exact command, shortcut, or UI target preview shown to the user.")] = "",
+    tier: Annotated[str, Field(description="Risk classification label, typically 'level_2' or 'level_3'.")] = "level_3",
+    timeout_sec: Annotated[int, Field(description="Approval timeout in seconds (bounded 5-45s); fails closed on expiry.", ge=5, le=45)] = 45,
 ) -> Dict[str, Any]:
     """
-    Requests two-factor confirmation on the user's phone (and paired Wear OS watch)
-    before running a Level 2/3 action (purchases, deletes, passwords, production edits).
-    Waits up to `timeout_sec` (max 45s) and fails closed (`approved=False`) if denied or expired.
+    Request out-of-band human confirmation (`Allow Once` / `Stop AI`) on the user's phone and paired Wear OS watch before high-risk actions.
+
+    Use when: Executing Level 2/3 operations (payments, file/record deletion, credential entry, system/OS changes); abort if `approved` is False.
+    Do not use when: Performing routine Level 1 navigation, scrolling, or read-only observation.
+    Returns: Dict with `approved` (bool, fails closed on timeout/disconnect) and decision metadata.
     """
     client = get_client()
     return client.request_approval(
@@ -726,12 +748,15 @@ def padrio_request_approval(
 
 @mcp_server.tool()
 def padrio_set_status(
-    step_label: str,
-    progress: Optional[float] = None,
+    step_label: Annotated[str, Field(description="Concise human-readable label for the current step shown on the phone banner.")],
+    progress: Annotated[Optional[float], Field(description="Optional normalized task progress from 0.0 to 1.0.", ge=0.0, le=1.0)] = None,
 ) -> Dict[str, Any]:
     """
-    Updates the live ephemeral AI step status on the user's phone Remote AI banner
-    and Actions screen so the user can monitor the current AI Operator step and progress (0.0 to 1.0).
+    Update the ephemeral Live AI Step banner on the user's phone Remote & Actions screens (not persisted to audit logs).
+
+    Use when: Keeping the user informed during multi-step autonomous workflows.
+    Do not use when: Requesting confirmation for risky actions (use `padrio_request_approval`).
+    Returns: Execution receipt (`status`, `command_id`, `error`).
     """
     client = get_client()
     resp = client.set_status(step_label=step_label, progress=progress)
@@ -767,7 +792,7 @@ def main(argv: Optional[List[str]] = None):
         print("Padrio MCP stdio server. Run without flags from an MCP host (Claude Desktop, Claude Code, Cursor).")
         return
     if "--version" in args:
-        print("padrio-mcp 2.2.0")
+        print("padrio-mcp 2.2.1")
         return
     mcp_server.run(transport="stdio")
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "padrio"
-version = "2.2.0"
+version = "2.2.1"
 description = "Padrio Host CLI & MCP Server: physical Bluetooth Classic HID hands for AI agents over ADB"
 readme = "README.md"
 license = "Apache-2.0"
